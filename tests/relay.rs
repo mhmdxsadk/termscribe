@@ -565,8 +565,27 @@ fn the_shortcut_during_a_command_copies_quietly() {
     s.send(COPY_TRIGGER);
     let clipboard = s.wait_for_clipboard();
     assert!(clipboard.contains("$ echo before-sleep"), "{clipboard}");
-    assert!(!clipboard.contains("sleep 2"), "{clipboard}");
     assert!(!s.text_from(before_shortcut).contains("Copied"));
+    s.wait_for_text(PROMPT, start + 10);
+}
+
+#[test]
+fn the_shortcut_inside_a_shell_started_by_a_command_includes_that_command() {
+    require_zsh!();
+    let mut s = Session::start();
+    s.run("echo before-nested");
+    // Like `su`: the command keeps running until the inner shell exits.
+    let start = s.len();
+    s.send(b"zsh -f\n");
+    thread::sleep(Duration::from_millis(500));
+    s.send(b"echo typed-inside\n");
+    s.wait_for_text("typed-inside\r\n", start + 10);
+    s.send(COPY_TRIGGER);
+    let clipboard = s.wait_for_clipboard();
+    assert!(clipboard.contains("$ echo before-nested"), "{clipboard}");
+    assert!(clipboard.contains("$ zsh -f"), "{clipboard}");
+    assert!(clipboard.contains("typed-inside"), "{clipboard}");
+    s.send(b"exit\n");
     s.wait_for_text(PROMPT, start + 10);
 }
 
@@ -1116,6 +1135,100 @@ fn bash_on_another_machine_is_recorded_command_by_command() {
         at += found.unwrap() + part.len();
     }
     assert!(!markdown.contains("secret"), "{markdown}");
+}
+
+/// A remote `su`: a program that starts a new interactive bash and keeps the environment, as
+/// `su` does without `-`. The new shell reads the user's `~/.bashrc`.
+fn fake_su(dir: &Path, bashrc: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("remote/bin");
+    std::fs::create_dir_all(&bin).expect("remote bin");
+    std::fs::write(
+        bin.join("su"),
+        "#!/bin/sh\necho switching\nexec /bin/bash -i\n",
+    )
+    .expect("su");
+    std::fs::set_permissions(bin.join("su"), std::fs::Permissions::from_mode(0o755))
+        .expect("chmod");
+    std::fs::write(
+        dir.join("remote/.bash_profile"),
+        "export BASH_SILENCE_DEPRECATION_WARNING=1\nPS1='REMOTE> '\nPATH=$HOME/bin:$PATH\n",
+    )
+    .expect("profile");
+    std::fs::write(dir.join("remote/.bashrc"), bashrc).expect("bashrc");
+}
+
+#[test]
+fn commands_in_a_shell_started_by_su_are_recorded_one_by_one() {
+    require_zsh!();
+    if !bash_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = dir.path().canonicalize().expect("canonical");
+    fake_ssh(&dir);
+    fake_su(
+        &dir,
+        "export BASH_SILENCE_DEPRECATION_WARNING=1\nPS1='NESTED> '\n",
+    );
+    let mut s = start_with_fake_ssh(&dir, &[("FAKE_REMOTE_SHELL", "/bin/bash")]);
+    connect(&mut s);
+    s.run_until("echo outer", REMOTE_PROMPT);
+    s.run_until("su", "NESTED> ");
+    s.run_until("echo inner", "NESTED> ");
+    s.run_until("false", "NESTED> ");
+    s.run_until("exit", REMOTE_PROMPT);
+    s.run_until("echo outer again", REMOTE_PROMPT);
+    s.run_until("exit", PROMPT);
+
+    let markdown = s.markdown(Selection::All);
+    let expected = [
+        "prod:~ $ echo outer\nouter\n",
+        "$ su\nswitching\n",
+        "$ echo inner\ninner\n",
+        "$ false\n[exit 1]\n",
+        "$ exit\n",
+        "$ echo outer again\nouter again\n",
+    ];
+    let mut at = 0;
+    for part in expected {
+        let found = markdown[at..].find(part);
+        assert!(
+            found.is_some(),
+            "missing {part:?} after byte {at} in:\n{markdown}"
+        );
+        at += found.unwrap() + part.len();
+    }
+    assert!(!markdown.contains("_termscribe"), "{markdown}");
+}
+
+#[test]
+fn a_shell_started_by_su_keeps_its_own_prompt_command() {
+    require_zsh!();
+    if !bash_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = dir.path().canonicalize().expect("canonical");
+    fake_ssh(&dir);
+    fake_su(
+        &dir,
+        "PS1='NESTED> '\nPROMPT_COMMAND=\"$PROMPT_COMMAND; echo nested-hook\"\n",
+    );
+    let mut s = start_with_fake_ssh(&dir, &[("FAKE_REMOTE_SHELL", "/bin/bash")]);
+    connect(&mut s);
+    s.run_until("su", "NESTED> ");
+    let shown = s.run_until("echo first", "NESTED> ");
+    assert!(shown.contains("nested-hook"), "{shown:?}");
+    s.run_until("echo second", "NESTED> ");
+    s.run_until("exit", REMOTE_PROMPT);
+    s.run_until("exit", PROMPT);
+    let markdown = s.markdown(Selection::All);
+    // The first command stays inside `su`, and the ones after it are recorded on their own.
+    assert!(markdown.contains("$ su\nswitching\n"), "{markdown}");
+    assert!(markdown.contains("echo first"), "{markdown}");
+    assert!(markdown.contains("$ echo second\nsecond\n"), "{markdown}");
+    assert!(!markdown.contains("$ echo nested-hook"), "{markdown}");
 }
 
 #[test]

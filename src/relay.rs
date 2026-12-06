@@ -578,8 +578,13 @@ impl Relay {
             let store = Arc::clone(&self.store);
             let clipboard = Arc::clone(&self.clipboard);
             thread::spawn(move || {
-                let (markdown, commands) =
-                    ipc::render(&store, Selection::SinceBoundary, &FormatOptions::default());
+                // A command that is still running may be a shell inside the session (`su`), and
+                // what the user wants is what they see, so it goes in with its output so far.
+                let (markdown, commands) = ipc::render_with_running(
+                    &store,
+                    Selection::SinceBoundary,
+                    &FormatOptions::default(),
+                );
                 if commands > 0 {
                     let _ = clipboard.copy(&markdown);
                 }
