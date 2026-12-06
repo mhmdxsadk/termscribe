@@ -78,6 +78,16 @@ pub fn render(
     (format_markdown(&transcript, options), transcript.len())
 }
 
+/// Like `render`, but the command that is running now is part of the transcript.
+pub fn render_with_running(
+    store: &SharedStore,
+    selection: Selection,
+    options: &FormatOptions,
+) -> (String, usize) {
+    let transcript = lock(store).select_with_running(selection);
+    (format_markdown(&transcript, options), transcript.len())
+}
+
 /// Answers one request.
 pub fn handle(store: &SharedStore, request: Request) -> Response {
     match request {

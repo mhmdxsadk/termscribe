@@ -310,89 +310,127 @@ done
 unset _termscribe_file
 
 if [ -n "$TERMSCRIBE_REMOTE" ] && [ -z "$_termscribe_loaded" ]; then
-  if [ -n "$(trap -p DEBUG)" ]; then
-    echo "termscribe: your startup files already set a DEBUG trap, so commands on this machine are not recorded one by one." >&2
+  # The hooks are kept as text, so that a shell started from this one can load them too.
+  read -r -d '' _termscribe_hooks <<'TERMSCRIBE_HOOKS'
+_termscribe_boot='_termscribe_nested=1; _termscribe_hooks=$TERMSCRIBE_BASH_INIT; eval "$_termscribe_hooks"'
+# A bash that `su` started runs this from PROMPT_COMMAND (see `su` below), with
+# `_termscribe_nested` set. Take that bootstrap out of PROMPT_COMMAND, and note whether the
+# user's own startup files left commands behind in it.
+_termscribe_leftover=
+if [ -n "${_termscribe_nested+x}" ]; then
+  if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
+    PROMPT_COMMAND=("${PROMPT_COMMAND[@]/"$_termscribe_boot"/}")
   else
-    _termscribe_loaded=1
-    # 1 while the shell waits at a prompt, so the next command is the start of a new line.
-    _termscribe_ready=0
-    _termscribe_status=0
-    _termscribe_histnum=
-
-    _termscribe_mark() {
-      printf '\033]7733;ts;@%s;%s;%s\007' "$TERMSCRIBE_REMOTE" "$_termscribe_host" "$1" >/dev/tty 2>/dev/null
-    }
-
-    # Escapes text for a mark. The result is in REPLY.
-    _termscribe_encode() {
-      REPLY=${1//\%/%25}
-      REPLY=${REPLY//$'\033'/%1B}
-      REPLY=${REPLY//$'\007'/%07}
-    }
-
-    _termscribe_encode "$TERMSCRIBE_HOST"
-    _termscribe_host=${REPLY//;/%3B}
-
-    # The mark payload `<dir>;<command>`. The directory is written with `~` for home, because
-    # the relay cannot know where home is on this machine.
-    _termscribe_where_and_what() {
-      local place=$PWD rest
-      if [ -n "$HOME" ] && { [ "$PWD" = "$HOME" ] || [[ $PWD == "$HOME"/* ]]; }; then
-        rest=${PWD#"$HOME"}
-        place="~$rest"
-      fi
-      _termscribe_encode "$place"
-      local dir=${REPLY//;/%3B}
-      _termscribe_encode "$1"
-      REPLY="$dir;$REPLY"
-    }
-
-    # Runs before every simple command. Only the first one after a prompt starts a command.
-    _termscribe_debug() {
-      [ "$_termscribe_ready" = 1 ] || return 0
-      [ -z "$COMP_LINE" ] || return 0
-      _termscribe_ready=0
-      local entry num text
-      entry=$(HISTTIMEFORMAT= builtin history 1 2>/dev/null)
-      entry=${entry#"${entry%%[![:space:]]*}"}
-      num=${entry%%[!0-9]*}
-      text=${entry#"$num"}
-      text=${text:2}
-      if [ -z "$num" ]; then
-        # No history to read, so the first command of the line is the best there is.
-        text=$BASH_COMMAND
-      elif [ "$num" = "$_termscribe_histnum" ] && [[ $HISTCONTROL == *ignorespace* || $HISTCONTROL == *ignoreboth* ]]; then
-        # The line did not enter the history, either because it is a repeat or because it starts
-        # with a space. A repeat starts like the previous line. Anything else is a private line.
-        case $text in
-          "$BASH_COMMAND"*) ;;
-          *) case $BASH_COMMAND in "$text"*) ;; *) _termscribe_mark x; return 0 ;; esac ;;
-        esac
-      fi
-      _termscribe_histnum=$num
-      _termscribe_where_and_what "$text"
-      _termscribe_mark "s;$REPLY"
-      return 0
-    }
-
-    # PROMPT_COMMAND runs ours first, to read the status before anything changes it and to send
-    # the end mark before your own prompt commands print anything, and last, to arm the trap
-    # for the next line.
-    _termscribe_first() {
-      _termscribe_status=$?
-      _termscribe_mark "e;$_termscribe_status"
-      return $_termscribe_status
-    }
-    _termscribe_last() {
-      _termscribe_ready=1
-    }
-    if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
-      PROMPT_COMMAND=(_termscribe_first "${PROMPT_COMMAND[@]}" _termscribe_last)
-    else
-      PROMPT_COMMAND="_termscribe_first"$'\n'"${PROMPT_COMMAND}"$'\n'"_termscribe_last"
-    fi
-    trap '_termscribe_debug' DEBUG
+    PROMPT_COMMAND=${PROMPT_COMMAND/"$_termscribe_boot"/}
+    # What is left may start with the `;` that joined it to the bootstrap.
+    PROMPT_COMMAND=${PROMPT_COMMAND#"${PROMPT_COMMAND%%[![:space:];]*}"}
+    case ${PROMPT_COMMAND//[[:space:];]/} in ?*) _termscribe_leftover=1 ;; esac
   fi
+fi
+if [ -n "$(trap -p DEBUG)" ]; then
+  [ -n "${_termscribe_nested+x}" ] || echo "termscribe: your startup files already set a DEBUG trap, so commands on this machine are not recorded one by one." >&2
+  unset _termscribe_nested _termscribe_leftover
+else
+  _termscribe_loaded=1
+  # 1 while the shell waits at a prompt, so the next command is the start of a new line.
+  _termscribe_ready=0
+  _termscribe_status=0
+  _termscribe_histnum=
+
+  _termscribe_mark() {
+    printf '\033]7733;ts;@%s;%s;%s\007' "$TERMSCRIBE_REMOTE" "$_termscribe_host" "$1" >/dev/tty 2>/dev/null
+  }
+
+  # Escapes text for a mark. The result is in REPLY.
+  _termscribe_encode() {
+    REPLY=${1//\%/%25}
+    REPLY=${REPLY//$'\033'/%1B}
+    REPLY=${REPLY//$'\007'/%07}
+  }
+
+  _termscribe_encode "$TERMSCRIBE_HOST"
+  _termscribe_host=${REPLY//;/%3B}
+
+  # The mark payload `<dir>;<command>`. The directory is written with `~` for home, because
+  # the relay cannot know where home is on this machine.
+  _termscribe_where_and_what() {
+    local place=$PWD rest
+    if [ -n "$HOME" ] && { [ "$PWD" = "$HOME" ] || [[ $PWD == "$HOME"/* ]]; }; then
+      rest=${PWD#"$HOME"}
+      place="~$rest"
+    fi
+    _termscribe_encode "$place"
+    local dir=${REPLY//;/%3B}
+    _termscribe_encode "$1"
+    REPLY="$dir;$REPLY"
+  }
+
+  # Runs before every simple command. Only the first one after a prompt starts a command.
+  _termscribe_debug() {
+    [ "$_termscribe_ready" = 1 ] || return 0
+    [ -z "$COMP_LINE" ] || return 0
+    _termscribe_ready=0
+    local entry num text
+    entry=$(HISTTIMEFORMAT= builtin history 1 2>/dev/null)
+    entry=${entry#"${entry%%[![:space:]]*}"}
+    num=${entry%%[!0-9]*}
+    text=${entry#"$num"}
+    text=${text:2}
+    if [ -z "$num" ]; then
+      # No history to read, so the first command of the line is the best there is.
+      text=$BASH_COMMAND
+    elif [ "$num" = "$_termscribe_histnum" ] && [[ $HISTCONTROL == *ignorespace* || $HISTCONTROL == *ignoreboth* ]]; then
+      # The line did not enter the history, either because it is a repeat or because it starts
+      # with a space. A repeat starts like the previous line. Anything else is a private line.
+      case $text in
+        "$BASH_COMMAND"*) ;;
+        *) case $BASH_COMMAND in "$text"*) ;; *) _termscribe_mark x; return 0 ;; esac ;;
+      esac
+    fi
+    _termscribe_histnum=$num
+    _termscribe_where_and_what "$text"
+    _termscribe_mark "s;$REPLY"
+    return 0
+  }
+
+  # PROMPT_COMMAND runs ours first, to read the status before anything changes it and to send
+  # the end mark before your own prompt commands print anything, and last, to arm the trap
+  # for the next line.
+  _termscribe_first() {
+    _termscribe_status=$?
+    _termscribe_mark "e;$_termscribe_status"
+    return $_termscribe_status
+  }
+  _termscribe_last() {
+    _termscribe_ready=1
+  }
+  if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
+    PROMPT_COMMAND=(_termscribe_first "${PROMPT_COMMAND[@]}" _termscribe_last)
+  else
+    PROMPT_COMMAND="_termscribe_first"$'\n'"${PROMPT_COMMAND}"$'\n'"_termscribe_last"
+  fi
+  trap '_termscribe_debug' DEBUG
+  # `su` starts a shell that has none of this. It keeps the environment, so pass the hooks down
+  # through it, for that one command only. `su -` clears the environment and is not recorded.
+  su() {
+    PROMPT_COMMAND=$_termscribe_boot TERMSCRIBE_BASH_INIT=$_termscribe_hooks command su "$@"
+  }
+  if [ -n "${_termscribe_nested+x}" ]; then
+    # The first prompt of the shell that `su` started: that ends the `su` command in the
+    # transcript. Commands left in PROMPT_COMMAND would count as typed ones if the trap were
+    # armed now, so then the next prompt ends `su` and arms the trap, and the first command
+    # stays part of `su`. Nothing runs after arming, or it would count too.
+    if [ -n "$_termscribe_leftover" ]; then
+      unset _termscribe_nested _termscribe_leftover
+    else
+      _termscribe_mark "e;0"
+      unset _termscribe_nested _termscribe_leftover
+      _termscribe_ready=1
+    fi
+  fi
+fi
+TERMSCRIBE_HOOKS
+  eval "$_termscribe_hooks"
 fi
 "##;
 

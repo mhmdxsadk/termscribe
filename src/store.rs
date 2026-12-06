@@ -172,6 +172,19 @@ impl Store {
         };
         Transcript::new(self.records.iter().skip(skip).cloned().collect())
     }
+
+    /// Like `select`, plus the command that is running now, with the output it printed so far.
+    /// A shell started by the command (`su`, `sudo -s`) keeps the command running until it
+    /// exits, so without this a copy made inside it would hold nothing from it.
+    pub fn select_with_running(&self, selection: Selection) -> Transcript {
+        let mut transcript = self.select(selection);
+        if !self.boundary_on_finish
+            && let Some(record) = self.pending.as_ref().and_then(|p| p.record.as_ref())
+        {
+            transcript.records.push(record.clone());
+        }
+        transcript
+    }
 }
 
 #[cfg(test)]
@@ -275,6 +288,30 @@ mod tests {
         store.push_output(b"partial");
         assert_eq!(store.state(), ShellState::Running);
         assert_eq!(commands(&store.select(Selection::All)), ["a"]);
+    }
+
+    #[test]
+    fn the_running_command_can_be_included_with_its_output_so_far() {
+        let mut store = Store::new(Limits::default());
+        run(&mut store, "a", "", 0);
+        store.begin(Some("su".into()), None);
+        store.push_output(b"Password:");
+        let transcript = store.select_with_running(Selection::SinceBoundary);
+        assert_eq!(commands(&transcript), ["a", "su"]);
+        assert_eq!(transcript.records[1].output, b"Password:");
+        assert_eq!(transcript.records[1].exit_code, None);
+        // The history itself is unchanged.
+        assert_eq!(commands(&store.select(Selection::All)), ["a"]);
+    }
+
+    #[test]
+    fn a_running_command_that_cleared_the_screen_or_is_unrecorded_stays_out() {
+        let mut store = Store::new(Limits::default());
+        store.begin(Some("clear".into()), None);
+        store.clear_on_finish();
+        assert!(store.select_with_running(Selection::All).is_empty());
+        store.begin(None, None);
+        assert!(store.select_with_running(Selection::All).is_empty());
     }
 
     #[test]
