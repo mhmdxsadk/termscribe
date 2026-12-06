@@ -1137,17 +1137,33 @@ fn bash_on_another_machine_is_recorded_command_by_command() {
     assert!(!markdown.contains("secret"), "{markdown}");
 }
 
+/// Behaves like util-linux `su`: the environment survives, except with `-`, which clears it
+/// apart from the variables `--whitelist-environment` names.
+const FAKE_SU: &str = r#"#!/bin/sh
+if [ "$1" = --help ]; then echo "  -w, --whitelist-environment <list>  do not reset these variables"; exit 0; fi
+login=; keep=
+for a; do
+  case $a in -|-l|--login) login=1 ;; --whitelist-environment=*) keep=${a#*=} ;; esac
+done
+echo switching
+if [ -n "$login" ]; then
+  set -- TERM="$TERM" HOME="$HOME" PATH="$PATH"
+  for n in $(echo "$keep" | tr , ' '); do
+    eval "v=\${$n}"
+    set -- "$@" "$n=$v"
+  done
+  exec env -i "$@" /bin/bash -i
+fi
+exec /bin/bash -i
+"#;
+
 /// A remote `su`: a program that starts a new interactive bash and keeps the environment, as
 /// `su` does without `-`. The new shell reads the user's `~/.bashrc`.
 fn fake_su(dir: &Path, bashrc: &str) {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("remote/bin");
     std::fs::create_dir_all(&bin).expect("remote bin");
-    std::fs::write(
-        bin.join("su"),
-        "#!/bin/sh\necho switching\nexec /bin/bash -i\n",
-    )
-    .expect("su");
+    std::fs::write(bin.join("su"), FAKE_SU).expect("su");
     std::fs::set_permissions(bin.join("su"), std::fs::Permissions::from_mode(0o755))
         .expect("chmod");
     std::fs::write(
@@ -1200,6 +1216,36 @@ fn commands_in_a_shell_started_by_su_are_recorded_one_by_one() {
         at += found.unwrap() + part.len();
     }
     assert!(!markdown.contains("_termscribe"), "{markdown}");
+}
+
+#[test]
+fn commands_in_a_login_shell_started_by_su_are_recorded_one_by_one() {
+    require_zsh!();
+    if !bash_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = dir.path().canonicalize().expect("canonical");
+    fake_ssh(&dir);
+    fake_su(
+        &dir,
+        "export BASH_SILENCE_DEPRECATION_WARNING=1\nPS1='NESTED> '\n",
+    );
+    let mut s = start_with_fake_ssh(&dir, &[("FAKE_REMOTE_SHELL", "/bin/bash")]);
+    connect(&mut s);
+    s.run_until("su -", "NESTED> ");
+    s.run_until("echo inner", "NESTED> ");
+    s.run_until("exit", REMOTE_PROMPT);
+    s.run_until("echo outer again", REMOTE_PROMPT);
+    s.run_until("exit", PROMPT);
+    let markdown = s.markdown(Selection::All);
+    for part in [
+        "$ su -\nswitching\n",
+        "$ echo inner\ninner\n",
+        "$ echo outer again\nouter again\n",
+    ] {
+        assert!(markdown.contains(part), "missing {part:?} in:\n{markdown}");
+    }
 }
 
 #[test]

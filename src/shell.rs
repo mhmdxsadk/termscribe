@@ -411,9 +411,17 @@ else
   fi
   trap '_termscribe_debug' DEBUG
   # `su` starts a shell that has none of this. It keeps the environment, so pass the hooks down
-  # through it, for that one command only. `su -` clears the environment and is not recorded.
+  # through it, for that one command only. `su -` clears the environment, except for what
+  # util-linux's `--whitelist-environment` names, so name the hooks there when `su` has it. A
+  # `su` without that option (busybox, old versions) is not recorded command by command with `-`.
   su() {
-    PROMPT_COMMAND=$_termscribe_boot TERMSCRIBE_BASH_INIT=$_termscribe_hooks command su "$@"
+    if [ -z "${_termscribe_su_keep+x}" ]; then
+      _termscribe_su_keep=
+      if command su --help 2>&1 </dev/null | grep -q whitelist-environment; then
+        _termscribe_su_keep=--whitelist-environment=PROMPT_COMMAND,TERMSCRIBE_BASH_INIT,TERMSCRIBE_REMOTE,TERMSCRIBE_HOST
+      fi
+    fi
+    PROMPT_COMMAND=$_termscribe_boot TERMSCRIBE_BASH_INIT=$_termscribe_hooks command su ${_termscribe_su_keep:+"$_termscribe_su_keep"} "$@"
   }
   if [ -n "${_termscribe_nested+x}" ]; then
     # The first prompt of the shell that `su` started: that ends the `su` command in the
