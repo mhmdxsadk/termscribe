@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.5](https://github.com/mhmdxsadk/termscribe/compare/v0.5.4...v0.5.5) (2026-12-07)
+
+
+### Bug Fixes
+
+* **ssh:** record commands typed inside su - on a bash remote ([#20](https://github.com/mhmdxsadk/termscribe/issues/20)) ([b05e168](https://github.com/mhmdxsadk/termscribe/commit/b05e1686541694fcc2d6f3c674aa619ec6ca0c1f))
+
 ## [0.5.4](https://github.com/mhmdxsadk/termscribe/compare/v0.5.3...v0.5.4) (2026-12-06)
 
 
