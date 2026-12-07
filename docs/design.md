@@ -111,7 +111,8 @@ cat: missing.txt: No such file or directory
 
 | Case | Behaviour |
 | --- | --- |
-| Nested shell, `ssh` | Folded into the outer command. |
+| Nested shell | Folded into the outer command. On a bash remote, the shell `su` starts is recorded command by command. |
+| `ssh` | Recorded command by command with `termscribe ssh`, otherwise folded. |
 | Ctrl+C | Exit code 130, partial output kept. |
 | Background output at an idle prompt | Dropped. |
 | Pipeline | One command, status is `$?`. |
